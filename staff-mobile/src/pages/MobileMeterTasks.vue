@@ -12,7 +12,7 @@
         </p>
       </header>
 
-      <!-- 整页拍照识别：一拍多行，确认后批量录入 -->
+      <!-- 两个录入入口：拍照识别（一次多行）/ 批量增量（整栋同增量） -->
       <div class="ocr-entry">
         <input
           ref="ocrInput"
@@ -22,11 +22,31 @@
           style="display: none"
           @change="onPickPage"
         />
-        <el-button class="ocr-btn" :loading="ocrBusy" @click="ocrInput?.click()">
-          <el-icon v-if="!ocrBusy"><Camera /></el-icon>
-          {{ ocrBusy ? '识别中…' : '拍整页抄表本' }}
-        </el-button>
+        <div class="entry-row">
+          <el-button class="ocr-btn" :loading="ocrBusy" @click="ocrInput?.click()">
+            <el-icon v-if="!ocrBusy"><Camera /></el-icon>
+            {{ ocrBusy ? '识别中…' : '拍整页抄表本' }}
+          </el-button>
+          <el-button class="ocr-btn" @click="enterBatchMode">
+            <el-icon><Operation /></el-icon>
+            批量录入
+          </el-button>
+        </div>
         <p v-if="ocrHint" class="ocr-tip">{{ ocrHint }}</p>
+      </div>
+
+      <!-- 批量模式工具条：勾选房间后统一给增量 -->
+      <div v-if="batchMode" class="batch-bar">
+        <div class="batch-bar-head">
+          <span class="batch-count">
+            已选 <strong class="m-num">{{ selectedRoomIds.length }}</strong> 间
+          </span>
+          <div class="batch-bar-ops">
+            <button type="button" class="batch-link" @click="selectAllVisible">全选</button>
+            <button type="button" class="batch-link" @click="clearSelection">清空</button>
+            <button type="button" class="batch-link" @click="batchMode = false">退出</button>
+          </div>
+        </div>
       </div>
 
       <!-- 筛选：搜索 + 楼栋 -->
@@ -57,35 +77,51 @@
           v-for="row in filteredRows"
           :key="row.roomId"
           class="m-card task-card"
+          :class="{ 'is-selected': batchMode && selectedRoomIds.includes(row.roomId) }"
+          @click="onCardClick(row)"
         >
-          <div class="task-top">
-            <div class="task-room">
-              <span class="room-no m-num">{{ row.roomNumber || '-' }}</span>
-              <span class="room-building">{{ row.buildingName || '' }}</span>
-            </div>
-            <el-tag v-if="row.pendingUpload" type="warning" size="small" effect="light">
-              待上传
-            </el-tag>
+          <!-- 批量模式下左侧出现勾选框 -->
+          <div v-if="batchMode" class="task-check">
+            <el-icon v-if="selectedRoomIds.includes(row.roomId)" :size="18" class="check-on"><CircleCheckFilled /></el-icon>
+            <el-icon v-else :size="18" class="check-off"><CircleCheck /></el-icon>
           </div>
 
-          <div class="task-meta">
-            <span class="meta-tenant">{{ row.tenantName || '空置房间' }}</span>
-            <span class="meta-sep">·</span>
-            <span>上次 {{ row.lastRecordDate || '从未抄表' }}</span>
-          </div>
+          <div class="task-body">
+            <div class="task-top">
+              <div class="task-room">
+                <span class="room-no m-num">{{ row.roomNumber || '-' }}</span>
+                <span class="room-building">{{ row.buildingName || '' }}</span>
+              </div>
+              <el-tag v-if="row.pendingUpload" type="warning" size="small" effect="light">
+                待上传
+              </el-tag>
+            </div>
 
-          <div class="task-readings">
-            <div class="reading">
-              <span class="reading-label">水</span>
-              <span class="reading-value m-num">{{ formatNum(row.lastWater) }}</span>
+            <div class="task-meta">
+              <span class="meta-tenant">{{ row.tenantName || '空置房间' }}</span>
+              <span class="meta-sep">·</span>
+              <span>上次 {{ row.lastRecordDate || '从未抄表' }}</span>
             </div>
-            <div class="reading">
-              <span class="reading-label">电</span>
-              <span class="reading-value m-num">{{ formatNum(row.lastElectric) }}</span>
+
+            <div class="task-readings">
+              <div class="reading">
+                <span class="reading-label">水</span>
+                <span class="reading-value m-num">{{ formatNum(row.lastWater) }}</span>
+              </div>
+              <div class="reading">
+                <span class="reading-label">电</span>
+                <span class="reading-value m-num">{{ formatNum(row.lastElectric) }}</span>
+              </div>
+              <el-button
+                v-if="!batchMode"
+                type="primary"
+                size="small"
+                class="reading-action"
+                @click.stop="goInput(row.roomId)"
+              >
+                录入
+              </el-button>
             </div>
-            <el-button type="primary" size="small" class="reading-action" @click="goInput(row.roomId)">
-              录入
-            </el-button>
           </div>
         </article>
       </div>
@@ -159,6 +195,86 @@
           </el-button>
         </template>
       </el-drawer>
+
+      <!-- 批量录入：给已勾选房间统一加增量，按上期读数自动累加 -->
+      <el-drawer
+        v-model="batchVisible"
+        title="批量录入读数"
+        direction="btt"
+        size="70%"
+        :close-on-click-modal="false"
+      >
+        <p class="batch-tip">
+          按「上期读数 + 增量」生成。共勾选
+          <strong class="ok">{{ selectedRoomIds.length }}</strong> 间，
+          没有历史读数的房间会被跳过。
+        </p>
+
+        <el-form label-position="top" class="create-form">
+          <el-form-item label="抄表日期">
+            <el-date-picker
+              v-model="batchForm.recordDate"
+              type="date"
+              value-format="YYYY-MM-DD"
+              placeholder="选择日期"
+              class="full-width"
+              :disabled-date="d => d.getTime() > Date.now()"
+            />
+          </el-form-item>
+
+          <el-row :gutter="10">
+            <el-col :span="12">
+              <el-form-item label="水表增量（吨）">
+                <el-input-number
+                  v-model="batchForm.waterDelta"
+                  :min="0"
+                  :step="1"
+                  :precision="2"
+                  class="full-width"
+                  placeholder="不改"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="电表增量（度）">
+                <el-input-number
+                  v-model="batchForm.electricDelta"
+                  :min="0"
+                  :step="10"
+                  :precision="2"
+                  class="full-width"
+                  placeholder="不改"
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <p class="batch-hint">留空表示该表沿用上期读数，不产生用量。</p>
+
+          <el-form-item>
+            <el-checkbox v-model="batchForm.overwrite">
+              覆盖该日期已存在的抄表记录
+            </el-checkbox>
+          </el-form-item>
+        </el-form>
+
+        <template #footer>
+          <el-button @click="batchVisible = false">取消</el-button>
+          <el-button
+            type="primary"
+            :loading="batchSubmitting"
+            :disabled="selectedRoomIds.length === 0"
+            @click="submitBatch"
+          >
+            录入 {{ selectedRoomIds.length }} 间
+          </el-button>
+        </template>
+      </el-drawer>
+    </div>
+
+    <!-- 批量模式底部操作条 -->
+    <div v-if="batchMode && selectedRoomIds.length > 0" class="batch-footer">
+      <span class="batch-footer-count">已选 {{ selectedRoomIds.length }} 间</span>
+      <el-button type="primary" @click="openBatchConfirm">批量录入</el-button>
     </div>
   </PullRefresh>
 </template>
@@ -168,8 +284,8 @@ import PullRefresh from '../components/PullRefresh.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Search, CircleCheck, Camera } from '@element-plus/icons-vue'
-import { getBuildings, getContracts, getMeterReadings, getRoomOptions, recognizeMeterImage, saveMeterReadings, getErrorMessage } from '@/api'
+import { Search, CircleCheck, CircleCheckFilled, Camera, Operation } from '@element-plus/icons-vue'
+import { getBuildings, getContracts, getMeterReadings, getRoomOptions, recognizeMeterImage, saveMeterReadings, generateMeterReadingsByDelta, getErrorMessage } from '@/api'
 import { getOfflineMeterQueue, syncOfflineMeterReadings } from '@/utils/mobileOffline'
 import { unwrapList } from '@/utils/mobileApi'
 
@@ -196,6 +312,101 @@ const filteredRows = computed(() => {
 function formatNum(value) {
   if (value === null || value === undefined) return '-'
   return Number(value).toFixed(2)
+}
+
+/* ---------- 批量录入 ----------
+ * 现场抄表时整栋楼的用量往往接近，逐间点进去录入效率太低。
+ * 这里允许勾选多间后统一给「水/电增量」，由后端按上期读数累加生成。
+ */
+const batchMode = ref(false)
+const batchVisible = ref(false)
+const batchSubmitting = ref(false)
+const selectedRoomIds = ref([])
+const batchForm = ref({
+  recordDate: new Date().toISOString().slice(0, 10),
+  waterDelta: null,
+  electricDelta: null,
+  overwrite: false
+})
+
+function enterBatchMode() {
+  batchMode.value = true
+  selectedRoomIds.value = []
+}
+
+function exitBatchMode() {
+  batchMode.value = false
+  selectedRoomIds.value = []
+}
+
+function toggleSelect(roomId) {
+  const idx = selectedRoomIds.value.indexOf(roomId)
+  if (idx >= 0) selectedRoomIds.value.splice(idx, 1)
+  else selectedRoomIds.value.push(roomId)
+}
+
+function selectAllVisible() {
+  selectedRoomIds.value = filteredRows.value.map(r => r.roomId)
+}
+
+function clearSelection() {
+  selectedRoomIds.value = []
+}
+
+/** 批量模式下点卡片即勾选；否则进单间录入。 */
+function onCardClick(row) {
+  if (batchMode.value) toggleSelect(row.roomId)
+  else goInput(row.roomId)
+}
+
+function openBatchConfirm() {
+  if (selectedRoomIds.value.length === 0) {
+    ElMessage.warning('请先勾选房间')
+    return
+  }
+  batchForm.value.recordDate = new Date().toISOString().slice(0, 10)
+  batchForm.value.waterDelta = null
+  batchForm.value.electricDelta = null
+  batchForm.value.overwrite = false
+  batchVisible.value = true
+}
+
+async function submitBatch() {
+  const water = batchForm.value.waterDelta
+  const electric = batchForm.value.electricDelta
+  // 两个增量都为空等于什么都没改，直接挡掉，避免生成一堆「零用量」记录
+  if ((water === null || water === undefined || water === '') &&
+      (electric === null || electric === undefined || electric === '')) {
+    ElMessage.warning('请至少填写一个增量')
+    return
+  }
+  batchSubmitting.value = true
+  try {
+    const res = await generateMeterReadingsByDelta({
+      roomIds: selectedRoomIds.value,
+      recordDate: batchForm.value.recordDate,
+      waterDelta: water === '' ? null : water,
+      electricDelta: electric === '' ? null : electric,
+      overwrite: batchForm.value.overwrite
+    })
+    const data = res.data || {}
+    const created = data.created ?? 0
+    const updated = data.updated ?? 0
+    const skipped = data.skipped?.length ?? data.skipped ?? 0
+
+    let msg = `新增 ${created} 条`
+    if (updated) msg += `，更新 ${updated} 条`
+    if (skipped) msg += `，跳过 ${skipped} 间（无历史读数）`
+    ElMessage.success(msg)
+
+    batchVisible.value = false
+    exitBatchMode()
+    await refresh()
+  } catch (e) {
+    ElMessage.error(getErrorMessage(e, '批量录入失败'))
+  } finally {
+    batchSubmitting.value = false
+  }
 }
 
 function goInput(roomId) {
@@ -404,6 +615,8 @@ onMounted(load)
 
 /* ---------- 任务卡 ---------- */
 .task-list {
+  /* 批量模式下底部有固定操作条，给列表留出空间避免遮住末尾卡片 */
+  padding-bottom: 8px;
   display: flex;
   flex-direction: column;
   gap: var(--m-gap);
@@ -411,7 +624,8 @@ onMounted(load)
 
 .task-card {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: flex-start;
   gap: 10px;
 }
 
@@ -528,10 +742,138 @@ onMounted(load)
   margin: 8px 12px 0;
 }
 
+.entry-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
 .ocr-btn {
   width: 100%;
   min-height: var(--m-tap);
   border-radius: 10px;
+}
+
+/* ---------- 批量录入 ---------- */
+.batch-bar {
+  margin: 10px 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-2);
+  background: var(--accent-1);
+  border-radius: var(--m-radius);
+}
+
+.batch-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.batch-count {
+  font-size: 13px;
+  color: var(--text-main);
+}
+
+.batch-bar-ops {
+  display: flex;
+  gap: 12px;
+}
+
+.batch-link {
+  border: none;
+  background: transparent;
+  color: var(--accent-3);
+  font-family: inherit;
+  font-size: 13px;
+  padding: 4px 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 卡片在批量模式下左侧让出勾选位 */
+.task-card.is-selected {
+  border-color: var(--accent-3);
+  background: var(--accent-1);
+}
+
+.task-check {
+  flex: 0 0 auto;
+  padding-top: 2px;
+}
+
+.check-on {
+  color: var(--accent-3);
+}
+
+.check-off {
+  color: var(--border-strong);
+}
+
+.task-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.batch-tip {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.batch-tip .ok {
+  color: var(--accent-3);
+}
+
+.batch-hint {
+  margin: -6px 0 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* 底部固定操作条：避免勾完还要滚到底部。
+   高度抬到 AI 浮窗（bottom 76px + 52px = 128px）之上，
+   否则浮窗会盖住右侧「批量录入」按钮点不到。 */
+.batch-footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(132px + env(safe-area-inset-bottom, 0px));
+  z-index: 15;
+  max-width: 520px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-color);
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.batch-footer-count {
+  font-size: 13px;
+  color: var(--text-main);
+}
+
+.full-width {
+  width: 100%;
+}
+
+.create-form :deep(.el-form-item__label) {
+  font-size: 13px;
+  color: var(--text-muted);
+  padding-bottom: 4px;
+}
+
+.create-form :deep(.el-input-number),
+.create-form :deep(.el-date-editor) {
+  width: 100%;
 }
 
 .ocr-tip {

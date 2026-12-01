@@ -12,6 +12,8 @@ import com.house.repo.BuildingRepository;
 import com.house.repo.ContractRepository;
 import com.house.repo.MeterReadingRepository;
 import com.house.repo.RoomRepository;
+import com.house.repo.RepairOrderRepository;
+import com.house.model.RepairOrder;
 import com.house.service.MeterReadingBatchService;
 import com.house.service.SmsService;
 import org.springframework.stereotype.Component;
@@ -44,6 +46,7 @@ public class AiIntentHandlers {
   private final ContractRepository contractRepository;
   private final BillRepository billRepository;
   private final MeterReadingRepository meterReadingRepository;
+  private final RepairOrderRepository repairOrderRepository;
   private final MeterReadingBatchService meterReadingBatchService;
   private final SmsService smsService;
 
@@ -54,6 +57,7 @@ public class AiIntentHandlers {
       ContractRepository contractRepository,
       BillRepository billRepository,
       MeterReadingRepository meterReadingRepository,
+      RepairOrderRepository repairOrderRepository,
       MeterReadingBatchService meterReadingBatchService,
       SmsService smsService) {
     this.properties = properties;
@@ -63,6 +67,7 @@ public class AiIntentHandlers {
     this.contractRepository = contractRepository;
     this.billRepository = billRepository;
     this.meterReadingRepository = meterReadingRepository;
+    this.repairOrderRepository = repairOrderRepository;
     this.meterReadingBatchService = meterReadingBatchService;
     this.smsService = smsService;
   }
@@ -318,6 +323,196 @@ public class AiIntentHandlers {
     AiAssistantResponse response = AiAssistantResponse.ok(message.toString().trim(), "QUERY_CONTRACT");
     response.setDetailLink("/contracts?q=" + tenantName);
     return response;
+  }
+
+  // ---------------- 查欠费 ----------------
+
+  /**
+   * 查租户欠费：按合同聚合未结清账单，给出总欠费与逾期情况。
+   * 员工在电话催缴前最常问的就是「他家还欠多少」。
+   */
+  public AiAssistantResponse queryArrears(Map<String, Object> entities) {
+    String tenantName = resolver.getText(entities, "tenant_name");
+    if (!resolver.hasText(tenantName)) {
+      return AiAssistantResponse.fail("缺少租户姓名，请补充后重试。", "QUERY_ARREARS");
+    }
+
+    List<com.house.model.Tenant> tenants = resolver.resolveTenantCandidates(tenantName);
+    if (tenants.isEmpty()) {
+      return AiAssistantResponse.fail("未找到租户\"" + tenantName + "\"，请确认姓名是否正确。", "QUERY_ARREARS");
+    }
+    if (tenants.size() > 1) {
+      return buildTenantClarification("QUERY_ARREARS", tenantName, tenants);
+    }
+
+    com.house.model.Tenant tenant = tenants.get(0);
+    List<Contract> contracts = contractRepository.findByTenantId(tenant.getId());
+    if (contracts.isEmpty()) {
+      return AiAssistantResponse.ok("租户\"" + tenantName + "\"暂无合同记录，也就没有账单。", "QUERY_ARREARS");
+    }
+
+    // 一次取出所有账单，避免按合同逐个查询
+    List<Long> contractIds = contracts.stream().map(Contract::getId).toList();
+    List<Bill> bills = new ArrayList<>();
+    for (Long cid : contractIds) {
+      bills.addAll(billRepository.findByContractId(cid));
+    }
+
+    // 只保留未结清（待支付/部分支付），已支付与作废不计入欠费。
+    // 注意用 collect(toCollection(ArrayList::new)) 而不是 toList()：
+    // 后者返回不可变集合，下面按账期排序会抛 UnsupportedOperationException。
+    List<Bill> outstanding = bills.stream()
+        .filter(b -> !com.house.model.BillStatus.isFinal(resolver.safe(b.getStatus())))
+        .sorted(Comparator.comparing(
+            (Bill b) -> b.getBillMonth() == null ? "" : b.getBillMonth()))
+        .collect(Collectors.toCollection(ArrayList::new));
+
+    if (outstanding.isEmpty()) {
+      AiAssistantResponse response = AiAssistantResponse.ok(
+          "租户\"" + tenantName + "\"目前没有未结清账单。", "QUERY_ARREARS");
+      response.setDetailLink("/bills?q=" + tenantName);
+      return response;
+    }
+
+    double total = outstanding.stream()
+        .mapToDouble(b -> b.getTotalAmount() == null ? 0D : b.getTotalAmount())
+        .sum();
+    LocalDate today = LocalDate.now();
+    long overdueBills = outstanding.stream().filter(b -> isOverdue(b, today)).count();
+    int maxOverdueDays = outstanding.stream()
+        .filter(b -> isOverdue(b, today))
+        .mapToInt(b -> (int) ChronoUnit.DAYS.between(billDueDate(b), today))
+        .max().orElse(0);
+
+    StringBuilder message = new StringBuilder();
+    message.append("租户\"").append(tenantName).append("\"欠费 ")
+        .append(outstanding.size()).append(" 笔，合计 ")
+        .append(String.format(Locale.ROOT, "%.2f", total)).append(" 元。");
+    if (overdueBills > 0) {
+      message.append("其中 ").append(overdueBills).append(" 笔已逾期，最长 ")
+          .append(maxOverdueDays).append(" 天。");
+    }
+    message.append("\n");
+    for (Bill b : outstanding) {
+      message.append("- ").append(resolver.safe(b.getBillMonth())).append(" 账期，")
+          .append(String.format(Locale.ROOT, "%.2f", b.getTotalAmount() == null ? 0D : b.getTotalAmount()))
+          .append(" 元，").append(resolver.safe(b.getStatus()));
+      if (isOverdue(b, today)) {
+        message.append("（逾期 ").append(ChronoUnit.DAYS.between(billDueDate(b), today)).append(" 天）");
+      }
+      message.append("\n");
+    }
+
+    AiAssistantResponse response = AiAssistantResponse.ok(message.toString().trim(), "QUERY_ARREARS");
+    response.setDetailLink("/bills?q=" + tenantName);
+    return response;
+  }
+
+  /** 账单到期日：优先用 dueDate 字段，缺失时按账期月末兜底。 */
+  private LocalDate billDueDate(Bill bill) {
+    if (bill.getDueDate() != null) {
+      return bill.getDueDate();
+    }
+    String month = bill.getBillMonth();
+    if (month != null && month.matches("\\d{4}-\\d{2}")) {
+      try {
+        return YearMonth.parse(month).atEndOfMonth();
+      } catch (Exception ignore) {
+        // 落到下面的兜底
+      }
+    }
+    return LocalDate.now();
+  }
+
+  private boolean isOverdue(Bill bill, LocalDate today) {
+    return billDueDate(bill).isBefore(today);
+  }
+
+  // ---------------- 查报修进度 ----------------
+
+  /**
+   * 查报修进度：按租户或房间列出工单及当前状态。
+   * 租户来电话问「我报的修好了没」时，员工不必再翻工单列表。
+   */
+  public AiAssistantResponse queryRepairStatus(Map<String, Object> entities) {
+    String tenantName = resolver.getText(entities, "tenant_name");
+    String roomNumber = resolver.getText(entities, "room_number");
+    String buildingName = resolver.getText(entities, "building_name");
+
+    if (!resolver.hasText(tenantName) && !resolver.hasText(roomNumber)) {
+      return AiAssistantResponse.fail(
+          "请提供租户姓名或房间号，例如\"张三的报修进度\"或\"101房间报修\"。", "QUERY_REPAIR_STATUS");
+    }
+
+    List<RepairOrder> orders = new ArrayList<>();
+    String scope;
+
+    if (resolver.hasText(roomNumber)) {
+      var match = resolver.resolveRoom(roomNumber, buildingName);
+      if (match.room() == null) {
+        return AiAssistantResponse.fail(match.message(), "QUERY_REPAIR_STATUS");
+      }
+      orders = repairOrderRepository.findByRoomIdOrderByCreatedAtDesc(match.room().getId());
+      scope = "房间" + match.room().getRoomNumber();
+    } else {
+      List<com.house.model.Tenant> tenants = resolver.resolveTenantCandidates(tenantName);
+      if (tenants.isEmpty()) {
+        return AiAssistantResponse.fail(
+            "未找到租户\"" + tenantName + "\"，请确认姓名是否正确。", "QUERY_REPAIR_STATUS");
+      }
+      if (tenants.size() > 1) {
+        return buildTenantClarification("QUERY_REPAIR_STATUS", tenantName, tenants);
+      }
+      orders = repairOrderRepository.findByTenantIdOrderByCreatedAtDesc(tenants.get(0).getId());
+      scope = "租户" + tenantName;
+    }
+
+    if (orders.isEmpty()) {
+      return AiAssistantResponse.ok(scope + "暂无报修记录。", "QUERY_REPAIR_STATUS");
+    }
+
+    // 只列最近 5 条，避免回复过长
+    List<RepairOrder> recent = orders.stream().limit(5).toList();
+    StringBuilder message = new StringBuilder(scope + "共有 " + orders.size() + " 条报修记录");
+    if (orders.size() > recent.size()) {
+      message.append("，以下是最近 ").append(recent.size()).append(" 条");
+    }
+    message.append("：\n");
+
+    for (RepairOrder o : recent) {
+      message.append("- ").append(resolver.safe(o.getFaultType()))
+          .append("，").append(displayRepairStatus(o.getStatus()));
+      String date = o.getCreatedAt() == null ? null : o.getCreatedAt().toLocalDate().toString();
+      if (date != null) message.append("，报修于 ").append(date);
+      if (resolver.hasText(o.getDescription())) {
+        String desc = o.getDescription().length() > 20
+            ? o.getDescription().substring(0, 20) + "…"
+            : o.getDescription();
+        message.append("（").append(desc).append("）");
+      }
+      message.append("\n");
+    }
+
+    AiAssistantResponse response = AiAssistantResponse.ok(
+        message.toString().trim(), "QUERY_REPAIR_STATUS");
+    response.setDetailLink("/repairs");
+    return response;
+  }
+
+  /** 工单状态的中文名。WorkflowStatus 只提供常量与判定方法，没有 normalize。 */
+  private String displayRepairStatus(String status) {
+    String raw = resolver.safe(status).trim();
+    return switch (raw) {
+      case com.house.model.WorkflowStatus.PENDING -> "待分配";
+      case com.house.model.WorkflowStatus.ASSIGNED -> "已分配";
+      case com.house.model.WorkflowStatus.PROCESSING -> "维修中";
+      case com.house.model.WorkflowStatus.PENDING_ACCEPT -> "待验收";
+      case com.house.model.WorkflowStatus.PENDING_CONFIRM -> "待确认";
+      case com.house.model.WorkflowStatus.COMPLETED -> "已完成";
+      case com.house.model.WorkflowStatus.CLOSED -> "已关闭";
+      case com.house.model.WorkflowStatus.CANCELLED -> "已取消";
+      default -> raw;
+    };
   }
 
   // ---------------- 查用电量 ----------------
