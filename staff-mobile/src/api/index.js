@@ -90,7 +90,7 @@ api.interceptors.response.use(
       localStorage.removeItem(USER_KEY)
       // 移动端（Capacitor）下仍用前端路由跳转，保留 redirect 便于登录后回跳
       const redirect = encodeURIComponent(window.location.pathname + window.location.search)
-      window.location.href = `/login?redirect=${redirect}`
+      window.location.href = `${import.meta.env.BASE_URL}login?redirect=${redirect}`
     } else if (status === 403) {
       // 403 不跳转，只提示原因，避免用户被莫名踢出当前页面
       ElMessage.warning(getErrorMessage(error, '无权限执行该操作'))
