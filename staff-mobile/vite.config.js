@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import legacy from '@vitejs/plugin-legacy'
 import { resolve } from 'path'
 
 /**
@@ -8,7 +9,16 @@ import { resolve } from 'path'
  */
 export default defineConfig({
   base: '/m/',
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    // 兼顾飞书/微信内置 WebView（老旧 Chromium 内核不支持 ESM），
+    // 缺少该插件时 Android 6~7 / iOS 11 会白屏
+    legacy({
+      targets: ['Android >= 6', 'iOS >= 11', 'Chrome >= 61'],
+      modernPolyfills: true,
+      renderLegacyChunks: true
+    })
+  ],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src')
