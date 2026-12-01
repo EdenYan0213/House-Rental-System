@@ -230,6 +230,13 @@ export const exportMeterReadingsCsv = (params) => api.get('/meter-readings/expor
 export const saveMeterReadings = (data) => api.post('/meter-readings', data)
 export const deleteMeterReading = (id) => api.delete(`/meter-readings/${id}`)
 
+/**
+ * 批量增量录入：按「上期读数 + 增量」批量生成当期读数。
+ * body: { roomIds, recordDate, waterDelta, electricDelta, overwrite }
+ */
+export const generateMeterReadingsByDelta = (data) =>
+  api.post('/meter-readings/generate-by-delta', data, { timeout: 60000 })
+
 /** 拍照识别抄表图片，返回草稿（不写库）。结果需确认后再保存。 */
 /** 房间选项（含楼栋名），用于弹选择补全房间。 */
 export const getRoomOptions = (params) => api.get('/rooms/options', { params })

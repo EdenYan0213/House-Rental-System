@@ -156,6 +156,26 @@ public class AiAssistantService {
     return response.getMessage();
   }
 
+  @Tool(description = "查询租户欠费，返回未结清账单笔数、合计金额与逾期天数。参数: tenantName")
+  public String toolQueryArrears(String tenantName) {
+    Map<String, Object> entities = new HashMap<>();
+    entities.put("tenant_name", tenantName);
+    AiAssistantResponse response = handlers.queryArrears(entities);
+    InvocationState.set("QUERY_ARREARS", entities, response);
+    return response.getMessage();
+  }
+
+  @Tool(description = "查询报修工单进度。参数: 可选tenantName，或可选roomNumber配合buildingName")
+  public String toolQueryRepairStatus(String tenantName, String roomNumber, String buildingName) {
+    Map<String, Object> entities = new HashMap<>();
+    entities.put("tenant_name", tenantName);
+    entities.put("room_number", roomNumber);
+    entities.put("building_name", buildingName);
+    AiAssistantResponse response = handlers.queryRepairStatus(entities);
+    InvocationState.set("QUERY_REPAIR_STATUS", entities, response);
+    return response.getMessage();
+  }
+
   // ---------------- 内部 ----------------
 
   /**
@@ -166,10 +186,16 @@ public class AiAssistantService {
    */
   private String buildToolSystemPrompt() {
     return "你是房屋租赁系统助手。你只能通过已提供的工具来完成任务。"
-        + "如果用户要做抄表、发账单短信、查合同、查用电量，必须调用对应工具。"
+        + "如果用户要做抄表、发账单短信、查合同、查用电量、查欠费、查报修进度，必须调用对应工具。"
         + "如果一句话中包含多个房间的抄表，优先调用批量抄表工具。"
         + "如果缺参数，也要先调用工具，由工具返回补充提示。"
-        + "如果用户请求不在这4类中，直接简短回复无法处理，不要编造数据。";
+        // 各工具的触发关键词要写清楚：模型容易把「发短信」误判成「查合同」，
+        // 因为两者都带租户名，而查合同的描述里也有 tenantName。
+        + "发催缴/账单短信（问「给X发短信」「催一下X」）用发短信工具，不要用查合同。"
+        + "查合同（问「合同什么时候到期」「合同内容」）用查合同工具。"
+        + "查欠费（问「还欠多少」「有没有欠费」「要不要催」）用查欠费工具，不要用查合同。"
+        + "查报修进度（问「修好了没」「工单到哪一步了」）用查报修工具。"
+        + "如果用户请求不在这6类中，直接简短回复无法处理，不要编造数据。";
   }
 
   private String toJson(Object value) {

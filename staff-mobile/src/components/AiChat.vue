@@ -18,7 +18,7 @@
             :key="cap.label"
             type="button"
             class="capability"
-            @click="send(cap.example)"
+            @click="fillExample(cap.example)"
           >
             <span class="cap-icon">
               <el-icon :size="16"><component :is="cap.icon" /></el-icon>
@@ -105,7 +105,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  MagicStick, Promotion, ArrowRight, Edit, Message, Document, TrendCharts
+  MagicStick, Promotion, ArrowRight, Edit, Message, Document, TrendCharts, Money, Tools
 } from '@element-plus/icons-vue'
 import { executeAiCommand, getErrorMessage } from '@/api'
 
@@ -133,16 +133,42 @@ const greeting = computed(() => {
 
 /** 能力清单：欢迎态展示，点击直接发送示例指令。 */
 const capabilities = [
-  { label: '录入水电', example: '今天101水表1250电表3680', icon: Edit },
-  { label: '发账单短信', example: '给张三发账单短信', icon: Message },
-  { label: '查合同', example: '查一下张三的合同', icon: Document },
-  { label: '查用电量', example: '101这个月用了多少电', icon: TrendCharts }
+  // 示例故意用「某租户 / 某房间」占位，而不是具体名字：
+  // 点了只是填入输入框，用户会把它改成真实对象再发送。
+  { label: '录入水电', example: '今天A栋101水表1250电表3680', icon: Edit },
+  { label: '查欠费', example: '某租户还欠多少钱', icon: Money },
+  { label: '发催缴短信', example: '给某租户发账单短信', icon: Message },
+  { label: '查报修进度', example: '某租户的报修修好了吗', icon: Tools },
+  { label: '查合同', example: '查一下某租户的合同', icon: Document },
+  { label: '查用电量', example: 'A栋101这个月用了多少电', icon: TrendCharts }
 ]
 
 function scrollToBottom() {
   nextTick(() => {
     const el = historyRef.value
     if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
+/**
+ * 能力卡只把示例填进输入框，不直接发送。
+ *
+ * 两个原因：
+ * 1. 示例里的租户名是占位（张三），库里未必有，直接发送必然报「未找到租户」；
+ * 2. 「录入水电」是写操作，点一下就把示例读数写进库最危险，
+ *    必须让用户改成真实读数并显式提交。
+ */
+function fillExample(example) {
+  input.value = example
+  nextTick(() => {
+    const el = inputRef.value
+    el?.focus()
+    // 光标放到末尾，方便直接补/改名字
+    if (el && el.setSelectionRange) {
+      const len = input.value.length
+      el.setSelectionRange(len, len)
+    }
+    resizeInput()
   })
 }
 
@@ -188,6 +214,10 @@ function useSuggestion(s, intent) {
     input.value = `给${picked}发账单短信`
   } else if (intent === 'QUERY_CONTRACT') {
     input.value = `查一下${picked}的合同`
+  } else if (intent === 'QUERY_ARREARS') {
+    input.value = `${picked}还欠多少钱`
+  } else if (intent === 'QUERY_REPAIR_STATUS') {
+    input.value = `${picked}的报修修好了吗`
   } else {
     input.value = picked
   }

@@ -175,9 +175,20 @@
       <section class="drawer-section">
         <h3 class="m-section-title">费用明细</h3>
         <p v-if="detailItems.length === 0" class="section-empty">暂无明细</p>
-        <div v-for="item in detailItems" :key="item.id" class="line">
-          <span class="line-label">{{ item.itemName || '费用项' }}</span>
-          <span class="line-value m-num">{{ money(item.amount) }}</span>
+        <div v-else class="detail-list">
+          <div v-for="(item, idx) in detailItems" :key="idx" class="detail-line">
+            <div class="detail-main">
+              <!-- 后端字段是 feeType（不是 itemName），此前一律显示「费用项」 -->
+              <span class="detail-name">{{ item.feeType || item.itemName || '费用项' }}</span>
+              <span class="detail-amount m-num">{{ money(item.amount) }}</span>
+            </div>
+            <!-- 用量 / 单价 / 抄表区间：租户追问「为什么这么多」时的依据 -->
+            <div v-if="usageText(item)" class="detail-sub">{{ usageText(item) }}</div>
+          </div>
+          <div class="detail-total">
+            <span>合计</span>
+            <span class="m-num">{{ money(detailBill.totalAmount) }}</span>
+          </div>
         </div>
       </section>
 
@@ -447,6 +458,37 @@ const groups = computed(() => {
 
 function money(val) {
   return `￥${Number(val || 0).toFixed(2)}`
+}
+
+/** 数字展示：去掉无意义的小数尾巴（12.0 → 12，12.34 → 12.34）。 */
+function formatNum(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n)) return '-'
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)))
+}
+
+/**
+ * 拼装明细的补充说明：用量 × 单价，以及抄表区间。
+ * 基础房费这类没有用量/读数的项返回空串，不占一行。
+ */
+function usageText(item) {
+  if (!item) return ''
+  const parts = []
+  // 基础房费/物业费这类固定项没有「用量」概念，description 通常是 1，显示出来只会让人困惑
+  const name = String(item.feeType || item.itemName || '')
+  const isFixed = /房费|租金|物业|固定/.test(name)
+  const usage = item.description
+  if (!isFixed && usage !== null && usage !== undefined && usage !== '') {
+    parts.push(`用量 ${formatNum(usage)}`)
+  }
+  if (item.unitPrice !== null && item.unitPrice !== undefined && Number(item.unitPrice) > 0) {
+    parts.push(`× ${formatNum(item.unitPrice)} 元`)
+  }
+  if (item.prevReading !== null && item.prevReading !== undefined
+      && item.currReading !== null && item.currReading !== undefined) {
+    parts.push(`抄表 ${formatNum(item.prevReading)} → ${formatNum(item.currReading)}`)
+  }
+  return parts.join('  ')
 }
 
 function formatDate(val) {
@@ -1025,6 +1067,63 @@ onMounted(() => {
 
 .line:last-child {
   border-bottom: none;
+}
+
+/* ---------- 费用明细 ---------- */
+.detail-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-line {
+  padding: 9px 0;
+  border-bottom: 1px dashed var(--border-color);
+}
+
+.detail-line:last-of-type {
+  border-bottom: none;
+}
+
+.detail-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+}
+
+.detail-name {
+  color: var(--text-main);
+  font-weight: 500;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.detail-amount {
+  color: var(--text-main);
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+/* 用量与单价用弱化的灰字，不与金额抢视觉 */
+.detail-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.detail-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
 }
 
 .line-label {
