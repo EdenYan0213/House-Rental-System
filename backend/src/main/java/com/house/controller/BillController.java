@@ -89,6 +89,26 @@ public class BillController {
     this.systemMessageRepository = systemMessageRepository;
   }
 
+  /**
+   * 立即执行「按出账日出账」，忽略定时任务的执行时间。
+   *
+   * <p>定时任务每天 02:10 跑一次，只处理「出账日=今天」的合同。
+   * 运维场景下常需要立即补跑（比如当天服务没起来、或刚改完某合同的出账日），
+   * 因此提供这个手动入口，逻辑与定时任务完全一致。
+   */
+  @PostMapping("/generate/by-billing-day")
+  @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")
+  public ResponseEntity<?> generateByBillingDay() {
+    try {
+      BillGenerationResult result = billService.runBillingDayGeneration(java.time.LocalDate.now());
+      return ResponseEntity.ok(result);
+    } catch (Exception e) {
+      log.error("按出账日出账失败", e);
+      return ResponseEntity.badRequest()
+          .body(Map.of("message", e.getMessage() == null ? "操作失败" : e.getMessage()));
+    }
+  }
+
   // 手动生成账单，参数 month 可选，格式 yyyy-MM；若不传，生成上月账单
   @PostMapping("/generate")
   @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN')")

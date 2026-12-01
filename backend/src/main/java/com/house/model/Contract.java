@@ -56,6 +56,14 @@ public class Contract {
   @Column(name = "reminder_sent")
   private String reminderSent;
 
+  /**
+   * 出账日（1-28）。NULL 表示沿用旧行为（账期 1 号出账）。
+   *
+   * <p>上限 28 是为了保证每个月都存在这一天，避免 29/30/31 在 2 月无法出账。
+   */
+  @Column(name = "billing_day")
+  private Integer billingDay;
+
   private Integer deleted;
 
   public void setId(Long id) { this.id = id; }
@@ -84,6 +92,8 @@ public class Contract {
   public Double getMonthlyRent() { return monthlyRent; }
   public void setReminderSent(String reminderSent) { this.reminderSent = reminderSent; }
   public String getReminderSent() { return reminderSent; }
+  public void setBillingDay(Integer billingDay) { this.billingDay = billingDay; }
+  public Integer getBillingDay() { return billingDay; }
   public void setRoomNumber(String roomNumber) { this.roomNumber = roomNumber; }
   public String getRoomNumber() { return this.roomNumber; }
   public void setBuildingName(String buildingName) { this.buildingName = buildingName; }
