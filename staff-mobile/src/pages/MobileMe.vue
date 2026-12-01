@@ -124,12 +124,13 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { MagicStick, Setting, Delete, ArrowRight, Document, User, Coin, Money } from '@element-plus/icons-vue'
 import {
   getUser,
+  getCurrentUser,
   removeToken,
   setThemePreference,
   updateProfile,
@@ -142,11 +143,25 @@ import { applyThemePreference, getStoredThemePreference } from '@/utils/theme'
 import { clearMobileCache } from '@/utils/mobileCache'
 
 const router = useRouter()
-const user = getUser()
+const user = ref(getUser())
+
+onMounted(async () => {
+  if (!user.value) {
+    try {
+      const { data } = await getCurrentUser()
+      if (data) {
+        setUser(data)
+        user.value = data
+      }
+    } catch {
+      // 静默失败，保持默认展示
+    }
+  }
+})
 
 /** 头像占位字母：取姓名首字。 */
 const avatarLetter = computed(() => {
-  const name = user?.realName || user?.username || ''
+  const name = user.value?.realName || user.value?.username || ''
   return name ? name.slice(0, 1).toUpperCase() : '?'
 })
 const NOTIFY_SETTING_KEY = 'mobile_notify_settings'
@@ -157,20 +172,20 @@ const currentApiBase = ref(getApiBaseUrl())
 const notifySettings = ref(readNotifySettings())
 
 const roleText = computed(() => {
-  const role = user?.role?.toUpperCase()
+  const role = user.value?.role?.toUpperCase()
   if (role === 'SUPER_ADMIN') return '超级管理员'
   if (role === 'ADMIN') return '管理员'
   return '普通用户'
 })
 
 const canUseAiAssistant = computed(() => {
-  const role = user?.role?.toUpperCase()
+  const role = user.value?.role?.toUpperCase()
   return role === 'SUPER_ADMIN' || role === 'ADMIN'
 })
 
 /** 业务管理入口：仅管理员，与后端 @PreAuthorize 对齐。 */
 const canManageBusiness = computed(() => {
-  const role = user?.role?.toUpperCase()
+  const role = user.value?.role?.toUpperCase()
   return role === 'SUPER_ADMIN' || role === 'ADMIN'
 })
 

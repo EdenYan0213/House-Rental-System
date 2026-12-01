@@ -3,22 +3,25 @@ import App from './App.vue'
 import router from './router'
 import { Capacitor } from '@capacitor/core'
 import { App as CapacitorApp } from '@capacitor/app'
-import 'element-plus/dist/index.css'
-import ElementPlus, { ElMessage } from 'element-plus'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import * as ElementPlusIconsVue from '@element-plus/icons-vue'
+// 按需模式下组件样式由 unplugin-vue-components 自动注入，不要再全量引入
+// 'element-plus/dist/index.css'（那会把所有组件 CSS 打包回来，gzip 涨 ~47KB）
+// 函数式 API（ElMessage / ElMessageBox）不走模板解析，需要手动引样式
+import 'element-plus/theme-chalk/el-message.css'
+import 'element-plus/theme-chalk/el-message-box.css'
+import { ElMessage } from 'element-plus'
 import './styles/theme.css'
 import { initTheme, applyThemePreference } from './utils/theme'
 import { initMobilePush } from './utils/mobilePush'
+import { setupElementIcons } from './utils/elementIcons'
 
 applyThemePreference(initTheme())
 
 const app = createApp(App)
-app.use(router).use(ElementPlus, { locale: zhCn })
-
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
-  app.component(key, component)
-}
+// 组件由 unplugin-vue-components 按需引入；中文 locale 在 App.vue 里用
+// <el-config-provider> 注入（不能用 app.use(ElementPlus)，那会把全量组件打包回来）
+// 图标仅注册实际用到的，全量注册 1000+ 个是主包膨胀主因
+setupElementIcons(app)
+app.use(router)
 
 initMobilePush(router)
 
