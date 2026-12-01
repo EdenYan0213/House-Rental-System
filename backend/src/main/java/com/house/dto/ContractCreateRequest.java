@@ -24,4 +24,7 @@ public class ContractCreateRequest {
   private String paymentMethod;
   private String remark;
   private String attachmentUrl;
+
+  /** 出账日（1-28）。为空表示沿用账期 1 号出账。 */
+  private Integer billingDay;
 }

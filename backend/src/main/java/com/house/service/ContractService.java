@@ -102,6 +102,7 @@ public class ContractService {
         .paymentMethod(req.getPaymentMethod() != null ? req.getPaymentMethod() : "MONTHLY")
         .remark(req.getRemark())
         .attachmentUrl(req.getAttachmentUrl())
+        .billingDay(normalizeBillingDay(req.getBillingDay()))
         .build();
 
     Contract saved = contractRepository.save(c);
@@ -110,6 +111,27 @@ public class ContractService {
     roomService.update(room);
 
     return saved;
+  }
+
+  /**
+   * 校验出账日。
+   *
+   * <p>只接受 1-28：29/30/31 在 2 月不存在，会导致某些月份无法出账。
+   * 超出范围直接报错而不是静默夹取，避免用户以为设置成功。
+   */
+  private Integer normalizeBillingDay(Integer billingDay) {
+    return validateBillingDay(billingDay);
+  }
+
+  /** 校验出账日，抽成静态方法便于单测（创建与更新两条路径共用）。 */
+  static Integer validateBillingDay(Integer billingDay) {
+    if (billingDay == null) {
+      return null;
+    }
+    if (billingDay < 1 || billingDay > 28) {
+      throw new IllegalArgumentException("出账日需在 1 到 28 之间（避免 2 月没有该日期）");
+    }
+    return billingDay;
   }
 
   public Optional<Contract> findById(Long id) {
@@ -245,6 +267,11 @@ public class ContractService {
 
   @Transactional
   public Contract update(Contract contract) {
+    // 出账日同样要在更新路径校验：PUT 直接提交实体，绕过了 createContract 的检查，
+    // 否则数据库里会出现 29-31 这类在 2 月不存在的出账日。
+    if (contract.getBillingDay() != null) {
+      contract.setBillingDay(normalizeBillingDay(contract.getBillingDay()));
+    }
     return contractRepository.save(contract);
   }
 

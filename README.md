@@ -82,6 +82,7 @@ mysql -uroot -proot < backend/sql/migrate_files_to_db.sql   # 文件统一存数
 - 楼栋卡片图片依赖 `building.image_url` 字段，未执行该迁移会导致楼栋查询报错。
 - `migrate_normalize_status_values.sql` 把历史数据中房间/账单状态的中英文混写统一到规范值，并补充查询索引。代码已兼容两种写法，但执行后筛选与索引效率更好。
 - `migrate_add_remind_log_scene.sql` 给 `remind_log` 加 `scene` 列，把租户登录/改手机号的验证码短信从「催缴记录」里分离出来（历史数据会按 `room_number` 自动回填）。
+- `migrate_contract_billing_day.sql` 给 `contract` 加 `billing_day`（1-28，可空）支持**不固定出账日**。为空时沿用旧规则（账期 1 号出账、截止日 6 号）；配置后由每日扫描任务在当月该日出账，应缴截止日 = 出账日 + `app.billing.grace-days`。上限取 28 是因为 29/30/31 在 2 月不存在。
 
 ### 敏感字段加密
 

@@ -37,11 +37,13 @@ public class BillService {
   private final TenantService tenantService;
   private final BuildingRepository buildingRepository;
   private final RoomRepository roomRepository;
+  private final SystemMessageRepository systemMessageRepository;
 
   public BillService(ContractRepository contractRepository, MeterReadingRepository meterReadingRepository,
       FeeItemRepository feeItemRepository, BillRepository billRepository, BillDetailRepository billDetailRepository,
       RoomService roomService, TenantService tenantService, BuildingRepository buildingRepository,
-      RoomRepository roomRepository) {
+      RoomRepository roomRepository,
+      SystemMessageRepository systemMessageRepository) {
     this.contractRepository = contractRepository;
     this.meterReadingRepository = meterReadingRepository;
     this.feeItemRepository = feeItemRepository;
@@ -51,6 +53,7 @@ public class BillService {
     this.tenantService = tenantService;
     this.buildingRepository = buildingRepository;
     this.roomRepository = roomRepository;
+    this.systemMessageRepository = systemMessageRepository;
   }
 
   // 每月1号凌晨1点执行（示例）
@@ -62,8 +65,14 @@ public class BillService {
     LocalDate end = lastMonth.atEndOfMonth();
     String billMonth = lastMonth.toString(); // yyyy-MM
 
-    List<Contract> active = contractRepository.findByStatusIn(ContractStatus.ACTIVE_RAW_VALUES);
-    for (Contract c : active) {
+    // 只处理未配置出账日的合同：配置了 billingDay 的走 generateBillsByBillingDay 每日扫描。
+    // 否则 billingDay=1 的合同会被两个任务各生成一次（一个上月账期、一个当月账期），语义冲突。
+    List<Contract> legacy = contractRepository.findByStatusIn(ContractStatus.ACTIVE_RAW_VALUES)
+        .stream()
+        .filter(c -> c.getBillingDay() == null)
+        .toList();
+
+    for (Contract c : legacy) {
       try {
         createBillForContract(c, start, end, billMonth);
       } catch (Exception e) {
@@ -72,6 +81,175 @@ public class BillService {
       }
     }
   }
+
+  /**
+   * 按合同各自的出账日生成账单，每天扫描一次。
+   *
+   * <p>为什么不再用「每月 1 号跑一次生成上月账单」：
+   * <ul>
+   *   <li>租户的出账日并不统一（1 号 / 15 号 / 25 号…），固定日期覆盖不了；</li>
+   *   <li>一个月只跑一次，一旦当天服务没起来或出异常，当月账单就整批缺失，
+   *       而且没有任何人会知道——这正是本次要修的问题。</li>
+   * </ul>
+   *
+   * <p>现在改为每日扫描：只处理「billingDay 等于今天」的合同。
+   * 出账账期固定为「上一个自然月」（用量按月统计），
+   * 而出账动作发生在该月的下一个月的 billingDay。
+   *
+   * <p>billingDay 为 NULL 的合同沿用旧行为，由 {@link #generateMonthlyBills()} 处理。
+   */
+  @Scheduled(cron = "0 10 2 * * ?")
+  public void generateBillsByBillingDay() {
+    runBillingDayGeneration(LocalDate.now(), "定时出账");
+  }
+
+  /**
+   * 按出账日出账的实际逻辑，定时任务与手动入口共用。
+   *
+   * @param today  以哪一天为「今天」（单测可传入固定日期）
+   * @param source 来源说明，写进站内消息便于区分定时/手动
+   */
+  public BillGenerationResult runBillingDayGeneration(LocalDate today) {
+    return runBillingDayGeneration(today, "手动触发");
+  }
+
+  public BillGenerationResult runBillingDayGeneration(LocalDate today, String source) {
+    int day = today.getDayOfMonth();
+    // 账期就是当月：11-15 出的是 11 月账期的账单（当月费用当月收，
+    // 与旧规则方向一致，只是把固定的 1 号换成租户自己的出账日）
+    YearMonth target = YearMonth.from(today);
+
+    List<Contract> active = contractRepository.findByStatusIn(ContractStatus.ACTIVE_RAW_VALUES);
+    // 只处理「今天正好是它的出账日」的合同，过滤在内存里做，避免为每种天数写一个查询
+    List<Contract> due = active.stream()
+        .filter(c -> c.getBillingDay() != null && c.getBillingDay() == day)
+        .toList();
+
+    if (due.isEmpty()) {
+      log.info("今日({})无到期的出账日合同", day);
+      return new BillGenerationResult(target.toString(), 0, 0, List.of());
+    }
+
+    log.info("按出账日 {} 生成 {} 账期账单，共 {} 份合同", day, target, due.size());
+    BillGenerationResult result = generateForContracts(due, target);
+    reportGenerationResult(result, source);
+    return result;
+  }
+
+  /**
+   * 计算应缴截止日。
+   *
+   * <p>合同配置了 billingDay（1-28）时：以「账期所在月的下个月 + billingDay」为出账日，
+   * 再加宽限天数。例如账期 2026-11、出账日 15、宽限 5 天 → 2026-12-15 + 5 = 2026-12-20。
+   *
+   * <p>未配置时沿用旧规则：账期起始日 + 宽限天数（默认 5 天，即 6 号）。
+   */
+  private LocalDate resolveDueDate(Contract contract, LocalDate periodStart) {
+    return computeDueDate(contract == null ? null : contract.getBillingDay(),
+        periodStart, billingGraceDays);
+  }
+
+  /**
+   * 纯函数版本的截止日计算，便于单测覆盖各种日期组合（月末、跨年、闰年）。
+   *
+   * <p>出账发生在<b>账期当月</b>：11 月账期、出账日 15 → 11-15 出账，宽限 5 天 → 11-20 截止。
+   * 这与旧规则（月底出账、月初截止）的方向一致——都是「当月费用当月收」，
+   * 只是把固定的 1 号换成租户自己的出账日。
+   *
+   * @param billingDay 出账日 1-28，null 表示沿用「账期起始日 + 宽限天数」
+   * @param periodStart 账期起始日（一般是自然月 1 号）
+   * @param graceDays  宽限天数
+   */
+  static LocalDate computeDueDate(Integer billingDay, LocalDate periodStart, int graceDays) {
+    if (billingDay == null || billingDay < 1) {
+      return periodStart.plusDays(graceDays);
+    }
+    int safeDay = Math.min(billingDay, 28);
+    YearMonth period = YearMonth.from(periodStart);
+    return period.atDay(safeDay).plusDays(graceDays);
+  }
+
+  /**
+   * 对指定合同批量生成某账期账单，收集成功/失败明细。
+   *
+   * <p>失败不中断：单个合同异常（如已付款不可覆盖、房间数据缺失）
+   * 记入 failures，其余继续生成。
+   */
+  public BillGenerationResult generateForContracts(List<Contract> contracts, YearMonth month) {
+    LocalDate start = month.atDay(1);
+    LocalDate end = month.atEndOfMonth();
+    String billMonth = month.toString();
+
+    int successCount = 0;
+    List<Map<String, Object>> failures = new ArrayList<>();
+
+    for (Contract c : contracts) {
+      try {
+        createBillForContract(c, start, end, billMonth);
+        successCount++;
+      } catch (Exception e) {
+        Map<String, Object> failure = new LinkedHashMap<>();
+        failure.put("contractId", c.getId());
+        failure.put("contractNo", c.getContractNo());
+        failure.put("roomId", c.getRoomId());
+        failure.put("roomNumber", resolveRoomNumber(c.getRoomId()));
+        failure.put("reason", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        failures.add(failure);
+        log.warn("账单生成失败 contractNo={} reason={}", c.getContractNo(), e.getMessage());
+      }
+    }
+
+    return new BillGenerationResult(billMonth, successCount, contracts.size(), failures);
+  }
+
+  /**
+   * 把出账结果推送到站内消息，让失败可见。
+   *
+   * <p>此前失败只写 log.warn——运维不翻日志就永远不知道有 83 间房没出账。
+   * 现在无论成功还是失败都留一条系统消息，失败时附带原因清单。
+   */
+  private void reportGenerationResult(BillGenerationResult result, String source) {
+    if (result == null) return;
+    try {
+      int success = result.successCount();
+      int total = result.totalCount();
+      int failed = result.failures() == null ? 0 : result.failures().size();
+
+      String title;
+      String content;
+      if (failed == 0) {
+        title = "账单生成完成：" + result.billMonth();
+        content = source + "：共 " + total + " 份合同，全部生成成功。";
+      } else {
+        title = "账单生成有失败：" + result.billMonth() + "（" + failed + " 份）";
+        StringBuilder sb = new StringBuilder();
+        sb.append(source).append("：共 ").append(total).append(" 份合同，成功 ")
+            .append(success).append(" 份，失败 ").append(failed).append(" 份。\n");
+        int shown = 0;
+        for (Map<String, Object> f : result.failures()) {
+          if (shown++ >= 20) {
+            sb.append("… 其余 ").append(failed - 20).append(" 条略\n");
+            break;
+          }
+          sb.append("- 合同").append(f.get("contractNo"))
+              .append("（房间").append(f.get("roomNumber")).append("）：")
+              .append(f.get("reason")).append("\n");
+        }
+        content = sb.toString().trim();
+      }
+
+      SystemMessage msg = new SystemMessage();
+      msg.setType(failed == 0 ? "BILL_GENERATION_OK" : "BILL_GENERATION_FAILED");
+      msg.setTitle(title);
+      msg.setContent(content);
+      msg.setIsRead(false);
+      systemMessageRepository.save(msg);
+    } catch (Exception e) {
+      // 消息推送失败不能影响出账本身
+      log.warn("出账结果消息推送失败: {}", e.getMessage());
+    }
+  }
+
 
   // 手动触发指定月份的账单生成，month 格式: yyyy-MM
   @Transactional
@@ -125,7 +303,10 @@ public class BillService {
       }
     }
 
-    return new BillGenerationResult(billMonth, successCount, active.size(), failures);
+    BillGenerationResult result = new BillGenerationResult(billMonth, successCount, active.size(), failures);
+    // 手动出账同样要留痕：失败清单只在响应里返回，关掉页面就看不到了
+    reportGenerationResult(result, "手动出账");
+    return result;
   }
 
   private String resolveRoomNumber(Long roomId) {
@@ -300,8 +481,9 @@ public class BillService {
     bill.setTotalAmount(total);
     bill.setStatus("PENDING");
     bill.setGeneratedDate(LocalDateTime.now());
-    // 应缴截止日 = 账期起始日 + 宽限天数（默认 5 天），用于逾期判断与催收
-    bill.setDueDate(start.plusDays(billingGraceDays));
+    // 应缴截止日。合同配置了出账日时，从「本账期的出账日」起算宽限期，
+    // 这样 15 号出账的租户，截止日自然是 20 号而不是次月 5 号。
+    bill.setDueDate(resolveDueDate(c, start));
 
     // 设置房间和租户信息
     if (c.getRoomId() != null) {

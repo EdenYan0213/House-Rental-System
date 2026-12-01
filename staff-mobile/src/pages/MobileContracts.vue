@@ -64,6 +64,7 @@
             <div class="contract-rent m-num">
               ￥{{ Number(c.monthlyRent || 0).toFixed(2) }}<span class="rent-unit">/月</span>
               <span v-if="c.deposit" class="deposit">押金 {{ Number(c.deposit).toFixed(0) }}</span>
+              <span v-if="c.billingDay" class="deposit">· {{ c.billingDay }} 号出账</span>
             </div>
           </div>
 
@@ -160,6 +161,17 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item label="出账日">
+          <el-select v-model="form.billingDay" clearable placeholder="默认：账期 1 号出账" class="full-width">
+            <el-option
+              v-for="d in 28"
+              :key="d"
+              :label="`每月 ${d} 号`"
+              :value="d"
+            />
+          </el-select>
+          <p class="field-tip">该租户每月的出账日，1-28 号。留空则按账期 1 号出账。</p>
+        </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.remark" type="textarea" :rows="2" placeholder="选填" />
         </el-form-item>
@@ -326,6 +338,7 @@ const emptyForm = () => ({
   endDate: '',
   monthlyRent: 0,
   deposit: 0,
+  billingDay: null,
   remark: ''
 })
 const form = ref(emptyForm())
@@ -384,6 +397,7 @@ async function submitCreate() {
       endDate: form.value.endDate,
       monthlyRent: Number(form.value.monthlyRent),
       deposit: Number(form.value.deposit) || 0,
+      billingDay: form.value.billingDay || null,
       remark: form.value.remark || null
     })
     ElMessage.success('合同已创建')
@@ -703,6 +717,14 @@ onMounted(load)
 .create-form :deep(.el-input-number),
 .create-form :deep(.el-date-editor) {
   width: 100%;
+}
+
+/* 字段下方的补充说明 */
+.field-tip {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 .full-width {
